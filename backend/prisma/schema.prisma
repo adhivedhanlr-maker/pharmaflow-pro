@@ -165,6 +165,7 @@ model Customer {
   visits         Visit[]
   orders         Order[]
   routeStops     RouteStop[]
+  ledger         Ledger?
 
   @@index([tenantId])
   @@index([name])
@@ -187,6 +188,7 @@ model Supplier {
   updatedAt      DateTime        @updatedAt
   purchases      Purchase[]
   batches        Batch[]
+  ledger         Ledger?
 
   @@index([tenantId])
   @@index([name])
@@ -195,7 +197,7 @@ model Supplier {
 
 model Sale {
   id             String            @id @default(cuid())
-  invoiceNumber  String            @unique
+  invoiceNumber  String
   tenantId       String?
   tenant         TenantBranding?   @relation(fields: [tenantId], references: [id])
   date           DateTime          @default(now())
@@ -220,7 +222,11 @@ model Sale {
   deliveryOtp    String?
   deliveredAt    DateTime?
   deliveryProof  DeliveryProof?
+  cancelledAt    DateTime?
+  cancelReason   String?
 
+  // Each client numbers its own invoices (INV/2627/00001…), so numbers are unique per tenant, not platform-wide.
+  @@unique([tenantId, invoiceNumber])
   @@index([tenantId])
 }
 
@@ -293,6 +299,10 @@ model Purchase {
   updatedAt   DateTime        @updatedAt
   items       PurchaseItem[]
   returns     PurchaseReturn[]
+  // false when GST on this bill cannot be claimed as input tax credit (it is then added to cost)
+  itcEligible  Boolean   @default(true)
+  cancelledAt  DateTime?
+  cancelReason String?
 
   @@index([tenantId])
 }
@@ -649,4 +659,367 @@ model PushSubscription {
   @@unique([userId, endpoint])
   @@index([tenantId])
   @@index([userId])
+}
+
+// ─────────────────────────────────────────────────────────────
+// ACCOUNTING (Stage 1: Chart of Accounts & Ledger Masters)
+// Money is stored as exact Decimal(14,2) — never Float.
+// ─────────────────────────────────────────────────────────────
+
+enum AccountNature {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+}
+
+enum LedgerKind {
+  GENERAL
+  CASH
+  BANK
+  CUSTOMER
+  SUPPLIER
+  TAX
+  STOCK
+}
+
+enum DrCr {
+  DR
+  CR
+}
+
+model AccountGroup {
+  id                 String         @id @default(cuid())
+  tenantId           String
+  name               String
+  systemKey          String?
+  nature             AccountNature
+  affectsGrossProfit Boolean        @default(false)
+  parentId           String?
+  parent             AccountGroup?  @relation("GroupTree", fields: [parentId], references: [id])
+  children           AccountGroup[] @relation("GroupTree")
+  isSystem           Boolean        @default(false)
+  isActive           Boolean        @default(true)
+  sortOrder          Int            @default(0)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  ledgers            Ledger[]
+
+  @@unique([tenantId, name])
+  @@unique([tenantId, systemKey])
+  @@index([tenantId])
+}
+
+model Ledger {
+  id             String        @id @default(cuid())
+  tenantId       String
+  name           String
+  code           String?
+  systemKey      String?
+  kind           LedgerKind    @default(GENERAL)
+  groupId        String
+  group          AccountGroup  @relation(fields: [groupId], references: [id])
+  customerId     String?       @unique
+  customer       Customer?     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  supplierId     String?       @unique
+  supplier       Supplier?     @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  openingBalance Decimal       @default(0) @db.Decimal(14, 2)
+  openingType    DrCr          @default(DR)
+  bankName       String?
+  accountNumber  String?
+  ifsc           String?
+  branch         String?
+  gstin          String?
+  creditDays     Int?
+  notes          String?
+  isSystem       Boolean       @default(false)
+  isActive       Boolean       @default(true)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  voucherLines   VoucherLine[]
+  cheques        Cheque[]
+
+  @@unique([tenantId, systemKey])
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@index([tenantId, groupId])
+  @@index([tenantId, name])
+}
+
+model AccountingSettings {
+  id             String    @id @default(cuid())
+  tenantId       String    @unique
+  booksStartDate DateTime?
+  // Nothing dated on or before this day can be posted, edited or cancelled.
+  lockedUntil    DateTime?
+  // Where non-cash sale receipts are debited. Empty = the built-in "UPI / Card Collections" ledger.
+  upiLedgerId          String?
+  cardLedgerId         String?
+  bankTransferLedgerId String?
+  updatedAt      DateTime  @updatedAt
+}
+
+// ── ACCOUNTING (Stage 2: Double-entry voucher engine) ──
+
+enum VoucherType {
+  RECEIPT
+  PAYMENT
+  CONTRA
+  JOURNAL
+  SALES
+  PURCHASE
+  SALES_RETURN
+  PURCHASE_RETURN
+  DEBIT_NOTE
+  CREDIT_NOTE
+  OPENING
+  BANK_CHARGES
+  EXPENSE
+  INCOME
+  FIXED_ASSET
+  DEPRECIATION
+  LOAN
+  GST_ADJUSTMENT
+  BAD_DEBT
+}
+
+enum VoucherStatus {
+  DRAFT
+  POSTED
+  CANCELLED
+}
+
+model Voucher {
+  id            String        @id @default(cuid())
+  tenantId      String
+  type          VoucherType
+  number        String?
+  date          DateTime      @db.Date
+  status        VoucherStatus @default(DRAFT)
+  narration     String?
+  reference     String?
+  totalAmount   Decimal       @default(0) @db.Decimal(14, 2)
+  sourceType    String?
+  sourceId      String?
+  // "<sourceType>:<sourceId>" while the voucher is live; cleared on cancel. Unique => an invoice can never be posted twice.
+  sourceKey     String?
+  reversalOfId  String?       @unique
+  reversalOf    Voucher?      @relation("VoucherReversal", fields: [reversalOfId], references: [id])
+  reversedBy    Voucher?      @relation("VoucherReversal")
+  cancelReason  String?
+  createdById   String?
+  postedById    String?
+  postedAt      DateTime?
+  cancelledById String?
+  cancelledAt   DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  lines         VoucherLine[]
+  allocations   BillAllocation[]
+
+  @@unique([tenantId, type, number])
+  @@unique([tenantId, sourceKey])
+  @@index([tenantId, date])
+  @@index([tenantId, status])
+  @@index([tenantId, sourceType, sourceId])
+}
+
+model VoucherLine {
+  id        String   @id @default(cuid())
+  tenantId  String
+  voucherId String
+  voucher   Voucher  @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  ledgerId  String
+  ledger    Ledger   @relation(fields: [ledgerId], references: [id], onDelete: Restrict)
+  debit     Decimal  @default(0) @db.Decimal(14, 2)
+  credit    Decimal  @default(0) @db.Decimal(14, 2)
+  narration String?
+  sortOrder Int      @default(0)
+  // Bank reconciliation: the date this entry appeared in the bank statement (bank / cash ledgers only)
+  bankDate  DateTime? @db.Date
+
+  @@index([tenantId, ledgerId])
+  @@index([voucherId])
+}
+
+model VoucherSequence {
+  id            String      @id @default(cuid())
+  tenantId      String
+  financialYear String
+  type          VoucherType
+  lastNumber    Int         @default(0)
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([tenantId, financialYear, type])
+}
+
+// ── ACCOUNTING (Stage 4: Receipts, payments, bill settlement and cheques) ──
+
+// Which receipt / payment voucher settled how much of which bill.
+// Only allocations on POSTED vouchers count — cancelled/reversed receipts drop out automatically.
+model BillAllocation {
+  id            String   @id @default(cuid())
+  tenantId      String
+  voucherId     String
+  voucher       Voucher  @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  partyLedgerId String
+  billType      String   // SALE | PURCHASE | OPENING
+  billId        String   // sale id, purchase id, or the ledger id for its opening balance
+  amount        Decimal  @db.Decimal(14, 2)
+  createdAt     DateTime @default(now())
+
+  @@index([tenantId, billType, billId])
+  @@index([tenantId, partyLedgerId])
+  @@index([voucherId])
+}
+
+enum ChequeDirection {
+  RECEIVED
+  ISSUED
+}
+
+enum ChequeStatus {
+  PDC        // post-dated: recorded, not yet in the books
+  IN_HAND    // received, sitting in "Cheques in Hand"
+  DEPOSITED  // received, deposited in our bank, waiting to clear
+  ISSUED     // issued by us, bank already credited, not yet presented
+  CLEARED
+  BOUNCED
+  CANCELLED
+}
+
+model Cheque {
+  id                 String          @id @default(cuid())
+  tenantId           String
+  direction          ChequeDirection
+  status             ChequeStatus
+  chequeNumber       String
+  chequeDate         DateTime        @db.Date
+  drawerBank         String?         // bank the cheque is drawn on (customer's bank for received cheques)
+  partyLedgerId      String
+  partyLedger        Ledger          @relation(fields: [partyLedgerId], references: [id])
+  amount             Decimal         @db.Decimal(14, 2)
+  bankLedgerId       String?         // our bank: deposited into (received) / drawn on (issued)
+  settlementSourceId String?         // links to the receipt/payment voucher (sourceType SETTLEMENT)
+  voucherId          String?
+  clearVoucherId     String?
+  pendingAllocations Json?           // bill allocations to apply when a post-dated cheque is accepted
+  reference          String?
+  narration          String?
+  depositDate        DateTime?       @db.Date
+  clearedDate        DateTime?       @db.Date
+  bouncedDate        DateTime?       @db.Date
+  bounceReason       String?
+  createdById        String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  @@unique([tenantId, direction, partyLedgerId, chequeNumber])
+  @@index([tenantId, status])
+  @@index([tenantId, chequeDate])
+}
+
+// ── ACCOUNTING (Stage 6: Financial statements) ──
+
+// Closing stock value on a date (periodic stock method). Saved from the automatic batch valuation
+// or typed in after a physical count. Used as closing stock in P&L / Balance Sheet for that date,
+// and as opening stock of the next day.
+model ClosingStock {
+  id          String   @id @default(cuid())
+  tenantId    String
+  asOf        DateTime @db.Date
+  value       Decimal  @db.Decimal(14, 2)
+  method      String   // AUTO (from batches) | MANUAL (entered)
+  note        String?
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tenantId, asOf])
+  @@index([tenantId])
+}
+
+// ── ACCOUNTING (Stage 8: Financial year closing) ──
+
+enum FinancialYearStatus {
+  OPEN
+  CLOSED
+}
+
+// A financial year (1 April – 31 March). Closing posts one year-end journal (profit to Retained Earnings,
+// stock ledger to closing stock) and locks the year. Reopening reverses that journal.
+model FinancialYear {
+  id               String              @id @default(cuid())
+  tenantId         String
+  code             String              // e.g. "2627" = 1 Apr 2026 – 31 Mar 2027
+  startDate        DateTime            @db.Date
+  endDate          DateTime            @db.Date
+  status           FinancialYearStatus @default(OPEN)
+  netProfit        Decimal?            @db.Decimal(14, 2)
+  closingStock     Decimal?            @db.Decimal(14, 2)
+  closingVoucherId String?
+  closedAt         DateTime?
+  closedById       String?
+  reopenedAt       DateTime?
+  reopenedById     String?
+  reopenReason     String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+// ── ACCOUNTING: Fixed asset register & depreciation ──
+
+enum DepreciationMethod {
+  SLM // straight line: same amount every year on cost
+  WDV // written down value: % of the remaining value each year
+}
+
+enum FixedAssetStatus {
+  ACTIVE
+  DISPOSED
+}
+
+model FixedAsset {
+  id                  String             @id @default(cuid())
+  tenantId            String
+  name                String
+  assetLedgerId       String             // ledger under Fixed Assets (e.g. Vehicles)
+  purchaseDate        DateTime           @db.Date
+  cost                Decimal            @db.Decimal(14, 2)
+  salvageValue        Decimal            @default(0) @db.Decimal(14, 2)
+  method              DepreciationMethod @default(WDV)
+  ratePercent         Decimal            @db.Decimal(6, 2)
+  // Depreciation already charged before the books start date (for assets bought earlier)
+  openingAccumulated  Decimal            @default(0) @db.Decimal(14, 2)
+  location            String?
+  notes               String?
+  status              FixedAssetStatus   @default(ACTIVE)
+  disposedDate        DateTime?          @db.Date
+  disposalNote        String?
+  purchaseVoucherId   String?
+  createdById         String?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+  depreciations       AssetDepreciation[]
+
+  @@index([tenantId])
+}
+
+// Depreciation charged on one asset for one financial year (part of a Depreciation voucher)
+model AssetDepreciation {
+  id        String     @id @default(cuid())
+  tenantId  String
+  assetId   String
+  asset     FixedAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  fyCode    String
+  amount    Decimal    @db.Decimal(14, 2)
+  voucherId String
+  createdAt DateTime   @default(now())
+
+  @@unique([assetId, fyCode])
+  @@index([tenantId, fyCode])
 }

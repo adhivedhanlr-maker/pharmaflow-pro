@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { toast } from "sonner";
 import { printInvoiceNewWindow, printOnPage } from "@/lib/print-invoice";
 import {
     format, isToday, isThisWeek, isThisMonth, isThisYear,
@@ -163,22 +164,32 @@ export default function SalesHistoryPage() {
     };
 
     const handleDeleteSale = async (id: string, invoiceNumber: string) => {
-        if (!confirm(`Delete invoice "${invoiceNumber}"? This will reverse the stock. This cannot be undone.`)) return;
+        const reason = prompt(
+            `Cancel invoice "${invoiceNumber}"?\n\nStock and the customer's balance will be restored and the accounting entry reversed. ` +
+            `The invoice is kept as cancelled and its number is not reused.\n\nReason for cancelling:`,
+            "",
+        );
+        if (reason === null) return;
         setDeletingId(id);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
         try {
-            const res = await fetch(`${API_BASE}/sales/${id}`, {
+            const res = await fetch(`${API_BASE}/sales/${id}?reason=${encodeURIComponent(reason.trim() || "Invoice cancelled")}`, {
                 method: "DELETE",
-                headers: { Authorization: `Bearer ${token}` }
+                headers: { Authorization: `Bearer ${token}` },
+                signal: controller.signal,
             });
             if (res.ok) {
                 setSales(prev => prev.filter(s => s.id !== id));
+                toast.success(`Invoice ${invoiceNumber} cancelled`);
             } else {
                 const err = await res.json().catch(() => ({}));
-                alert(err.message || "Failed to delete invoice.");
+                toast.error(err?.message || "Failed to cancel invoice.");
             }
         } catch {
-            alert("Network error. Failed to delete invoice.");
+            toast.error("Could not reach the server. The invoice was not cancelled.");
         } finally {
+            clearTimeout(timer);
             setDeletingId(null);
         }
     };
@@ -411,7 +422,7 @@ export default function SalesHistoryPage() {
                                         <Button variant="ghost" size="sm" onClick={() => handlePrint(sale)} className="h-8 w-8 p-0" title="Print / Save PDF">
                                             <Printer className="h-4 w-4 text-slate-500" />
                                         </Button>
-                                        <Button variant="ghost" size="sm" onClick={() => handleDeleteSale(sale.id, sale.invoiceNumber)} disabled={deletingId === sale.id} className="h-8 w-8 p-0 text-destructive hover:bg-red-50">
+                                        <Button variant="ghost" size="sm" onClick={() => handleDeleteSale(sale.id, sale.invoiceNumber)} disabled={deletingId === sale.id} className="h-8 w-8 p-0 text-destructive hover:bg-red-50" title="Cancel invoice">
                                             {deletingId === sale.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
                                         </Button>
                                     </div>
@@ -486,7 +497,7 @@ export default function SalesHistoryPage() {
                                                         <Button variant="ghost" size="sm" onClick={() => handlePrint(sale)} className="h-8 w-8 p-0" title="Print / Save PDF">
                                                             <Printer className="h-4 w-4 text-slate-500 hover:text-slate-700" />
                                                         </Button>
-                                                        <Button variant="ghost" size="sm" onClick={() => handleDeleteSale(sale.id, sale.invoiceNumber)} disabled={deletingId === sale.id} className="h-8 w-8 p-0 text-destructive hover:bg-red-50">
+                                                        <Button variant="ghost" size="sm" onClick={() => handleDeleteSale(sale.id, sale.invoiceNumber)} disabled={deletingId === sale.id} className="h-8 w-8 p-0 text-destructive hover:bg-red-50" title="Cancel invoice">
                                                             {deletingId === sale.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
                                                         </Button>
                                                     </div>

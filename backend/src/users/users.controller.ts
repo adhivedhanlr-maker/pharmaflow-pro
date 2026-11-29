@@ -63,8 +63,14 @@ export class UsersController {
 
     @Roles(Role.ADMIN)
     @Get()
-    findAll(@Request() req: any, @Query('role') role?: string) {
-        return this.usersService.findAll(req.user.tenantId, role);
+    findAll(@Request() req: any, @Query() q: Record<string, string>) {
+        // User Management sends page/pageSize → one page with search and sorting; other screens get the full list
+        if (q.page !== undefined || q.pageSize !== undefined) {
+            return this.usersService.listPaged(req.user.tenantId, {
+                page: q.page, pageSize: q.pageSize, sortBy: q.sortBy, sortDir: q.sortDir, search: q.search,
+            });
+        }
+        return this.usersService.findAll(req.user.tenantId, q.role);
     }
 
     @Post()

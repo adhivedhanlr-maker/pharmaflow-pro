@@ -10,8 +10,29 @@ import { RoleGate } from "@/components/auth/role-gate";
 import { SettingsBreadcrumb } from "@/components/ui/settings-breadcrumb";
 import { Save, Loader2, ShieldAlert } from "lucide-react";
 import { ALL_PERMISSIONS, PERMISSION_LABELS, ROLE_DEFAULTS, type Permission } from "@/lib/permissions";
+import { ACCOUNTING_MENU } from "@/components/accounting/accounting-menu";
+import { toast } from "sonner";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
+
+/** fetch with a 10-second timeout; throws with the server's message when the request fails */
+async function request(url: string, init: RequestInit) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+        const res = await fetch(url, { ...init, signal: controller.signal });
+        if (!res.ok) {
+            const body = await res.json().catch(() => null);
+            throw new Error(body?.message ?? `Request failed (${res.status})`);
+        }
+        return res;
+    } catch (e) {
+        if ((e as Error).name === "AbortError") throw new Error("The server took too long to respond. Please try again.");
+        throw e;
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
 const ROLE_LABELS: Record<string, string> = {
     BILLING_OPERATOR: "Billing Operator",
@@ -46,22 +67,30 @@ export default function RolePermissionsPage() {
     const saveRolePermissions = async (role: string) => {
         setSavingPerms(true);
         try {
-            await fetch(`${API_BASE}/permissions/roles/${role}`, {
+            await request(`${API_BASE}/permissions/roles/${role}`, {
                 method: "PATCH",
                 headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
                 body: JSON.stringify({ permissions: rolePermissions[role] ?? [] }),
             });
+            toast.success(`${ROLE_LABELS[role] ?? role} permissions saved. Users with this role see the change after they refresh or log in again.`);
+        } catch (e) {
+            toast.error(`Could not save: ${(e as Error).message}`);
         } finally {
             setSavingPerms(false);
         }
     };
 
     const resetRolePermissions = async (role: string) => {
-        await fetch(`${API_BASE}/permissions/roles/${role}`, {
-            method: "DELETE",
-            headers: { Authorization: `Bearer ${token}` },
-        });
-        setRolePermissions(prev => ({ ...prev, [role]: ROLE_DEFAULTS[role] ?? [] }));
+        try {
+            await request(`${API_BASE}/permissions/roles/${role}`, {
+                method: "DELETE",
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            setRolePermissions(prev => ({ ...prev, [role]: ROLE_DEFAULTS[role] ?? [] }));
+            toast.success(`${ROLE_LABELS[role] ?? role} reset to default permissions.`);
+        } catch (e) {
+            toast.error(`Could not reset: ${(e as Error).message}`);
+        }
     };
 
     return (
@@ -134,6 +163,28 @@ export default function RolePermissionsPage() {
                                                     checked={perms.includes(perm)}
                                                     onCheckedChange={() => toggleRolePermission(role, perm)}
                                                 />
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    {/* Accounting: one switch per Accounting page, grouped like the sidebar */}
+                                    <div className="space-y-3 border-t pt-3">
+                                        {ACCOUNTING_MENU.map(group => (
+                                            <div key={group.section}>
+                                                <div className="pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">{group.section}</div>
+                                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                                    {group.items.map(item => (
+                                                        <div key={item.permission} className="flex items-center justify-between gap-3 py-1">
+                                                            <Label className="text-xs font-normal text-slate-600 cursor-pointer">
+                                                                {item.label}
+                                                            </Label>
+                                                            <Switch
+                                                                checked={perms.includes(item.permission)}
+                                                                onCheckedChange={() => toggleRolePermission(role, item.permission)}
+                                                            />
+                                                        </div>
+                                                    ))}
+                                                </div>
                                             </div>
                                         ))}
                                     </div>

@@ -120,6 +120,7 @@ interface PurchaseRecord {
     totalAmount: number;
     gstAmount: number;
     roundOff: number;
+    itcEligible?: boolean;
     invoiceDate?: string;
     dueDate?: string;
     supplier: { id: string; name: string };
@@ -154,6 +155,8 @@ export default function PurchasesPage() {
         } catch { return 5; }
     });
     const [roundOff, setRoundOff] = useState<number>(0);
+    // Whether the GST on this bill can be claimed as input tax credit (most supplier bills: yes)
+    const [itcEligible, setItcEligible] = useState<boolean>(true);
     const today = new Date().toISOString().slice(0, 10);
     const [invoiceDate, setInvoiceDate] = useState(today);
     const [dueDate, setDueDate] = useState(today);
@@ -293,24 +296,33 @@ export default function PurchasesPage() {
     };
 
     const handleDeletePurchase = async (id: string, billNo: string) => {
-        if (!confirm(`Delete purchase bill "${billNo}"? This will reverse the stock and supplier balance. This cannot be undone.`)) return;
+        const reason = prompt(
+            `Cancel purchase bill "${billNo}"?\n\nStock and the supplier's balance will be reversed and the accounting entry reversed. ` +
+            `The bill is kept as cancelled for the record.\n\nReason for cancelling:`,
+            "",
+        );
+        if (reason === null) return;
         setDeletingId(id);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
         try {
             const token = localStorage.getItem('auth_token');
-            const res = await fetch(`${API_BASE}/purchases/${id}`, {
+            const res = await fetch(`${API_BASE}/purchases/${id}?reason=${encodeURIComponent(reason.trim() || "Purchase bill cancelled")}`, {
                 method: 'DELETE',
-                headers: { 'Authorization': `Bearer ${token}` }
+                headers: { 'Authorization': `Bearer ${token}` },
+                signal: controller.signal,
             });
             if (res.ok) {
-                setSuccess(`Purchase "${billNo}" deleted. Stock and balance reversed.`);
+                setSuccess(`Purchase "${billNo}" cancelled. Stock, balance and accounts reversed.`);
                 fetchHistory();
             } else {
                 const err = await res.json().catch(() => ({}));
-                setError(err.message || 'Failed to delete purchase.');
+                setError(err?.message || 'Failed to cancel purchase.');
             }
         } catch {
-            setError('Network error. Failed to delete purchase.');
+            setError('Could not reach the server. The purchase was not cancelled.');
         } finally {
+            clearTimeout(timer);
             setDeletingId(null);
         }
     };
@@ -320,6 +332,7 @@ export default function PurchasesPage() {
         setSelectedSupplierId(p.supplier.id);
         setBillNumber(p.billNumber);
         setRoundOff(p.roundOff || 0);
+        setItcEligible(p.itcEligible ?? true);
         if (p.invoiceDate) setInvoiceDate(p.invoiceDate.slice(0, 10));
         if (p.dueDate) setDueDate(p.dueDate.slice(0, 10));
         setItems(p.items.map(item => ({
@@ -351,6 +364,7 @@ export default function PurchasesPage() {
         setSelectedSupplierId("");
         setBillNumber("");
         setItems([]);
+        setItcEligible(true);
         localStorage.removeItem(PURCHASE_DRAFT_STORAGE_KEY);
     };
 
@@ -465,6 +479,7 @@ export default function PurchasesPage() {
                     invoiceDate: invoiceDate || undefined,
                     dueDate: dueDate || undefined,
                     roundOff,
+                    itcEligible,
                     items: items.map(item => ({
                         productId: item.productId || undefined,
                         name: item.name,
@@ -492,6 +507,7 @@ export default function PurchasesPage() {
                 setSelectedSupplierId("");
                 setEditingPurchaseId(null);
                 setRoundOff(0);
+                setItcEligible(true);
                 setInvoiceDate(new Date().toISOString().slice(0, 10));
                 setDueDate(new Date().toISOString().slice(0, 10));
                 localStorage.removeItem(PURCHASE_DRAFT_STORAGE_KEY);
@@ -934,6 +950,15 @@ export default function PurchasesPage() {
                                     onChange={(e) => { const v = parseFloat(e.target.value); setRoundOff(isNaN(v) ? 0 : v); }}
                                 />
                             </div>
+                            <label className="flex items-center justify-between gap-2 text-xs text-slate-500" title="Untick if the GST on this bill cannot be claimed as input tax credit (e.g. unregistered supplier, blocked credit). It is then added to the purchase cost in Accounting.">
+                                <span>GST claimable (ITC)</span>
+                                <input
+                                    type="checkbox"
+                                    className="h-3.5 w-3.5 accent-blue-600"
+                                    checked={itcEligible}
+                                    onChange={(e) => setItcEligible(e.target.checked)}
+                                />
+                            </label>
                             <div className="flex justify-between items-center border-t border-slate-200 pt-1 mt-1">
                                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Bill:</span>
                                 <span className="text-lg font-black text-primary font-mono tracking-tighter">₹{totals.net.toFixed(2)}</span>

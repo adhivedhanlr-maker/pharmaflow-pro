@@ -9,6 +9,7 @@ export class ReportsService {
         const sales = await this.prisma.sale.findMany({
             where: {
                 tenantId,
+                cancelledAt: null,
                 date: {
                     gte: startDate,
                     lte: endDate,
@@ -65,7 +66,7 @@ export class ReportsService {
             date: { gte: new Date(startDate), lte: new Date(endDate + 'T23:59:59') }
         } : {};
         const saleItems = await this.prisma.saleItem.findMany({
-            where: { sale: { tenantId, ...dateFilter } },
+            where: { sale: { tenantId, cancelledAt: null, ...dateFilter } },
             include: { batch: true },
         });
 

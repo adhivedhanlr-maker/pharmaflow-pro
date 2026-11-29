@@ -59,7 +59,7 @@ export class StockService {
 
         // Purchase movements (stock IN)
         const purchaseItems = await this.prisma.purchaseItem.findMany({
-            where: { batchId: { in: batchIds }, tenantId },
+            where: { batchId: { in: batchIds }, tenantId, purchase: { cancelledAt: null } },
             include: {
                 purchase: { include: { supplier: { select: { name: true } } } },
                 product: { select: { name: true, company: true } },
@@ -70,7 +70,7 @@ export class StockService {
 
         // Sale movements (stock OUT)
         const saleItems = await this.prisma.saleItem.findMany({
-            where: { batchId: { in: batchIds }, tenantId },
+            where: { batchId: { in: batchIds }, tenantId, sale: { cancelledAt: null } },
             include: {
                 sale: { include: { customer: { select: { name: true } } } },
                 product: { select: { name: true, company: true } },

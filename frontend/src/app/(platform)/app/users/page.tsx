@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Skeleton } from "@/components/ui/skeleton";
+import { PageInfo, SortHeader, TablePagination, TableSearch, useServerTable } from "@/components/accounting/server-table";
 import { useAuth } from "@/context/auth-context";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -34,7 +36,8 @@ import { RoleGate } from "@/components/auth/role-gate";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { isAdminLikeRole } from "@/lib/roles";
-import { ALL_PERMISSIONS, PERMISSION_LABELS, ROLE_DEFAULTS, type Permission } from "@/lib/permissions";
+import { ACCOUNTING_PERMISSION_KEYS, ALL_PERMISSIONS, PERMISSION_LABELS, ROLE_DEFAULTS, type Permission } from "@/lib/permissions";
+import { ACCOUNTING_MENU } from "@/components/accounting/accounting-menu";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
 
@@ -48,6 +51,96 @@ interface User {
     createdAt: string;
 }
 
+/** Saved in a per-user list once its Accounting switches are set here (the server then uses this list for Accounting too) */
+const ACCOUNTING_CONFIGURED = "acc_configured";
+
+/**
+ * Per-user permission switches. Only the permissions this user's role has (Settings → Role Permissions) are listed;
+ * turn one off to take it away from this person. An empty list means "same as the role".
+ */
+function PermissionEditor({ role, permissions, roleMap, onChange }: {
+    role: string;
+    permissions: string[];
+    roleMap: Record<string, string[]>;
+    onChange: (next: string[]) => void;
+}) {
+    const roleList = roleMap[role] ?? ROLE_DEFAULTS[role] ?? [];
+    // A list saved before Accounting switches existed takes its Accounting part from the role
+    const own = permissions.length === 0
+        ? []
+        : permissions.includes(ACCOUNTING_CONFIGURED)
+            ? permissions
+            : [...permissions.filter(p => !ACCOUNTING_PERMISSION_KEYS.includes(p)), ...roleList.filter(p => ACCOUNTING_PERMISSION_KEYS.includes(p)), ACCOUNTING_CONFIGURED];
+    const effective = own.length ? own : roleList;
+    const toggle = (perm: string) => {
+        const base = own.length ? own : [...roleList, ACCOUNTING_CONFIGURED];
+        onChange(base.includes(perm) ? base.filter(p => p !== perm) : [...base, perm]);
+    };
+
+    const general = ALL_PERMISSIONS.filter(p => roleList.includes(p));
+    const accountingGroups = ACCOUNTING_MENU
+        .map(group => ({ ...group, items: group.items.filter(item => roleList.includes(item.permission)) }))
+        .filter(group => group.items.length > 0);
+    const allowed = [...general, ...accountingGroups.flatMap(g => g.items.map(i => i.permission))];
+    const onCount = allowed.filter(p => effective.includes(p)).length;
+
+    const row = (perm: string, label: string) => (
+        <div key={perm} className="flex items-center justify-between gap-3 py-1">
+            <Label className="text-xs font-normal text-slate-600">{label}</Label>
+            <Switch checked={effective.includes(perm)} onCheckedChange={() => toggle(perm)} />
+        </div>
+    );
+
+    if (isAdminLikeRole(role)) {
+        return (
+            <div className="rounded-lg border bg-slate-50/50 p-4 text-sm text-slate-600">
+                <p className="font-medium text-slate-800">Permissions</p>
+                <p className="mt-1">Administrators always have full access to every module.</p>
+            </div>
+        );
+    }
+
+    return (
+        <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+                <div>
+                    <Label className="text-sm font-medium">Permissions</Label>
+                    <p className="text-xs text-slate-400">
+                        {permissions.length === 0 ? "Same as the role" : "Custom for this user"} · {onCount} of {allowed.length} on
+                    </p>
+                </div>
+                {permissions.length > 0 && (
+                    <button type="button" onClick={() => onChange([])} className="text-xs text-blue-600 hover:underline">
+                        Use role defaults
+                    </button>
+                )}
+            </div>
+            <div className="max-h-[55vh] space-y-3 overflow-y-auto rounded-lg border bg-slate-50/50 p-3">
+                {allowed.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-slate-500">This role has no permissions turned on. Set them in Settings → Role Permissions.</p>
+                ) : (
+                    <>
+                        {general.length > 0 && (
+                            <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+                                {general.map(perm => row(perm, PERMISSION_LABELS[perm as Permission].label))}
+                            </div>
+                        )}
+                        {accountingGroups.map(group => (
+                            <div key={group.section} className="border-t pt-2">
+                                <p className="pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">{group.section}</p>
+                                <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+                                    {group.items.map(item => row(item.permission, item.label))}
+                                </div>
+                            </div>
+                        ))}
+                    </>
+                )}
+            </div>
+            <p className="text-[11px] text-slate-400">Only what this role allows is listed. To give more, change the role in Settings → Role Permissions.</p>
+        </div>
+    );
+}
+
 export default function UsersPage() {
     const [users, setUsers] = useState<User[]>([]);
     const [loading, setLoading] = useState(true);
@@ -57,6 +150,8 @@ export default function UsersPage() {
     const [isUpdating, setIsUpdating] = useState(false);
     const [editingUserId, setEditingUserId] = useState<string | null>(null);
     const { token, user: currentUser } = useAuth();
+    // Each role's permissions (Settings → Role Permissions), shown when a user has no custom list
+    const [roleMap, setRoleMap] = useState<Record<string, string[]>>({});
 
     // Form state
     const [formData, setFormData] = useState({
@@ -77,33 +172,57 @@ export default function UsersPage() {
         permissions: [] as string[],
     });
 
-    useEffect(() => {
-        if (token && isAdminLikeRole(currentUser?.role)) {
-            fetchUsers();
-        }
-    }, [token, currentUser]);
+    const isAdmin = isAdminLikeRole(currentUser?.role);
 
-    const fetchUsers = async () => {
+    // Server-side table: page, page size (10/25/50/100), sorting and search
+    const table = useServerTable<"name" | "username" | "role" | "createdAt">({ defaultSort: "createdAt", defaultDir: "desc" });
+    const [pageInfo, setPageInfo] = useState<PageInfo | null>(null);
+    const requestSeq = useRef(0); // only the newest request may fill the table
+
+    const fetchUsers = useCallback(async () => {
+        if (!token) return;
+        const seq = ++requestSeq.current;
+        setLoading(true);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
         try {
-            console.log("Fetching users from:", `${API_BASE}/users`);
-            const response = await fetch(`${API_BASE}/users`, {
+            const response = await fetch(`${API_BASE}/users?${table.query}`, {
                 headers: { Authorization: `Bearer ${token}` },
+                signal: controller.signal,
             });
-            if (response.ok) {
-                const data = await response.json();
-                console.log("Fetched users:", data);
-                setUsers(data);
-            } else {
-                console.error("Failed to fetch users, status:", response.status);
-                const err = await response.text();
-                console.error("Error body:", err);
-            }
+            if (!response.ok) throw new Error(`Could not load users (${response.status})`);
+            const data = await response.json();
+            if (seq !== requestSeq.current) return;
+            setUsers(Array.isArray(data?.items) ? data.items : []);
+            setPageInfo(data);
         } catch (error) {
-            console.error("Failed to fetch users:", error);
+            if (seq !== requestSeq.current) return;
+            toast.error((error as Error).name === "AbortError" ? "Loading users took too long. Please try again." : (error as Error).message);
         } finally {
-            setLoading(false);
+            clearTimeout(timer);
+            if (seq === requestSeq.current) setLoading(false);
         }
-    };
+    }, [token, table.query]);
+
+    useEffect(() => {
+        if (isAdmin) void fetchUsers();
+    }, [isAdmin, fetchUsers]);
+
+    useEffect(() => {
+        if (!token || !isAdmin) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
+        let cancelled = false; // the page re-ran this load itself — not an error
+        fetch(`${API_BASE}/permissions/roles`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
+            .then(r => {
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                return r.json();
+            })
+            .then(data => { if (!cancelled && data && typeof data === "object") setRoleMap(data); })
+            .catch(() => { if (!cancelled) toast.error("Could not load role permissions — showing built-in defaults"); })
+            .finally(() => clearTimeout(timer));
+        return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
+    }, [token, isAdmin]);
 
     const handleCreateUser = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -177,29 +296,6 @@ export default function UsersPage() {
         setIsEditDialogOpen(true);
     };
 
-    const togglePermission = (perm: string, isEdit: boolean) => {
-        if (isEdit) {
-            setEditFormData(prev => ({
-                ...prev,
-                permissions: prev.permissions.includes(perm)
-                    ? prev.permissions.filter(p => p !== perm)
-                    : [...prev.permissions, perm],
-            }));
-        } else {
-            setFormData(prev => ({
-                ...prev,
-                permissions: prev.permissions.includes(perm)
-                    ? prev.permissions.filter(p => p !== perm)
-                    : [...prev.permissions, perm],
-            }));
-        }
-    };
-
-    const useRoleDefaults = (role: string, isEdit: boolean) => {
-        if (isEdit) setEditFormData(prev => ({ ...prev, permissions: [] }));
-        else setFormData(prev => ({ ...prev, permissions: [] }));
-    };
-
     const handleUpdateUser = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!editingUserId) return;
@@ -211,6 +307,7 @@ export default function UsersPage() {
                 name: editFormData.name,
                 role: editFormData.role,
                 canGenerateInvoice: editFormData.role === "SALES_REP" ? editFormData.canGenerateInvoice : false,
+                permissions: editFormData.permissions,
                 ...(editFormData.password ? { password: editFormData.password } : {}),
             };
 
@@ -281,11 +378,13 @@ export default function UsersPage() {
                                 <Plus className="h-4 w-4" /> Add User
                             </Button>
                         </DialogTrigger>
-                        <DialogContent className="sm:max-w-[425px]">
+                        <DialogContent className="sm:max-w-4xl max-h-[92vh] overflow-y-auto">
                             <DialogHeader>
                                 <DialogTitle>Create New User</DialogTitle>
                             </DialogHeader>
-                            <form onSubmit={handleCreateUser} className="space-y-5 pt-4">
+                            <form onSubmit={handleCreateUser} className="pt-2">
+                                <div className="grid gap-6 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+                                <div className="space-y-4">
                                 <div className="space-y-1.5">
                                     <Label className="text-sm font-medium">Full Name</Label>
                                     <Input
@@ -323,7 +422,7 @@ export default function UsersPage() {
                                         value={formData.role}
                                         onValueChange={(val) => setFormData({ ...formData, role: val })}
                                     >
-                                        <SelectTrigger className="h-10">
+                                        <SelectTrigger className="h-10 w-full">
                                             <SelectValue placeholder="Select a role" />
                                         </SelectTrigger>
                                         <SelectContent>
@@ -350,47 +449,20 @@ export default function UsersPage() {
                                     </div>
                                 )}
 
-                                {/* Per-user permission overrides */}
-                                <div className="space-y-2">
-                                    <div className="flex items-center justify-between">
-                                        <Label className="text-sm font-medium">Custom Permissions</Label>
-                                        <button type="button" onClick={() => useRoleDefaults(formData.role, false)} className="text-xs text-blue-600 hover:underline">
-                                            Use role defaults
-                                        </button>
-                                    </div>
-                                    {formData.permissions.length === 0 && (
-                                        <p className="text-xs text-slate-400 italic">Using role defaults — toggle below to override</p>
-                                    )}
-                                    <div className="space-y-2 border rounded-lg p-3 bg-slate-50/50">
-                                        {ALL_PERMISSIONS.map(perm => (
-                                            <div key={perm} className="flex items-center justify-between">
-                                                <div>
-                                                    <p className="text-xs font-medium text-slate-700">{PERMISSION_LABELS[perm as Permission].label}</p>
-                                                    <p className="text-[10px] text-slate-400">{PERMISSION_LABELS[perm as Permission].description}</p>
-                                                </div>
-                                                <Switch
-                                                    checked={formData.permissions.length > 0
-                                                        ? formData.permissions.includes(perm)
-                                                        : (ROLE_DEFAULTS[formData.role] ?? []).includes(perm)}
-                                                    onCheckedChange={() => {
-                                                        if (formData.permissions.length === 0) {
-                                                            // First toggle — initialize from role defaults
-                                                            const defaults = ROLE_DEFAULTS[formData.role] ?? [];
-                                                            const next = defaults.includes(perm)
-                                                                ? defaults.filter(p => p !== perm)
-                                                                : [...defaults, perm];
-                                                            setFormData(prev => ({ ...prev, permissions: next }));
-                                                        } else {
-                                                            togglePermission(perm, false);
-                                                        }
-                                                    }}
-                                                />
-                                            </div>
-                                        ))}
-                                    </div>
                                 </div>
 
-                                <Button type="submit" className="w-full h-11 bg-indigo-600 hover:bg-indigo-700" disabled={isCreating}>
+                                {/* Per-user permission overrides */}
+                                <PermissionEditor
+                                    role={formData.role}
+                                    permissions={formData.permissions}
+                                    roleMap={roleMap}
+                                    onChange={(next) => setFormData(prev => ({ ...prev, permissions: next }))}
+                                />
+                                </div>
+
+                                <div className="mt-6 flex justify-end gap-2 border-t pt-4">
+                                <Button type="button" variant="outline" className="h-10" onClick={() => setIsDialogOpen(false)}>Cancel</Button>
+                                <Button type="submit" className="h-10 px-6 bg-indigo-600 hover:bg-indigo-700" disabled={isCreating}>
                                     {isCreating ? (
                                         <>
                                             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -398,15 +470,18 @@ export default function UsersPage() {
                                         </>
                                     ) : "Create Account"}
                                 </Button>
+                                </div>
                             </form>
                         </DialogContent>
                     </Dialog>
                     <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
-                        <DialogContent className="sm:max-w-[425px]">
+                        <DialogContent className="sm:max-w-4xl max-h-[92vh] overflow-y-auto">
                             <DialogHeader>
                                 <DialogTitle>Edit User</DialogTitle>
                             </DialogHeader>
-                            <form onSubmit={handleUpdateUser} className="space-y-5 pt-4">
+                            <form onSubmit={handleUpdateUser} className="pt-2">
+                                <div className="grid gap-6 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+                                <div className="space-y-4">
                                 <div className="space-y-1.5">
                                     <Label className="text-sm font-medium">Full Name</Label>
                                     <Input
@@ -447,7 +522,7 @@ export default function UsersPage() {
                                             canGenerateInvoice: val === "SALES_REP" ? editFormData.canGenerateInvoice : false,
                                         })}
                                     >
-                                        <SelectTrigger className="h-10">
+                                        <SelectTrigger className="h-10 w-full">
                                             <SelectValue placeholder="Select a role" />
                                         </SelectTrigger>
                                         <SelectContent>
@@ -474,46 +549,20 @@ export default function UsersPage() {
                                     </div>
                                 )}
 
-                                {/* Per-user permission overrides */}
-                                <div className="space-y-2">
-                                    <div className="flex items-center justify-between">
-                                        <Label className="text-sm font-medium">Custom Permissions</Label>
-                                        <button type="button" onClick={() => useRoleDefaults(editFormData.role, true)} className="text-xs text-blue-600 hover:underline">
-                                            Use role defaults
-                                        </button>
-                                    </div>
-                                    {editFormData.permissions.length === 0 && (
-                                        <p className="text-xs text-slate-400 italic">Using role defaults — toggle below to override</p>
-                                    )}
-                                    <div className="space-y-2 border rounded-lg p-3 bg-slate-50/50 max-h-52 overflow-y-auto">
-                                        {ALL_PERMISSIONS.map(perm => (
-                                            <div key={perm} className="flex items-center justify-between gap-2">
-                                                <div>
-                                                    <p className="text-xs font-medium text-slate-700">{PERMISSION_LABELS[perm as Permission].label}</p>
-                                                    <p className="text-[10px] text-slate-400">{PERMISSION_LABELS[perm as Permission].description}</p>
-                                                </div>
-                                                <Switch
-                                                    checked={editFormData.permissions.length > 0
-                                                        ? editFormData.permissions.includes(perm)
-                                                        : (ROLE_DEFAULTS[editFormData.role] ?? []).includes(perm)}
-                                                    onCheckedChange={() => {
-                                                        if (editFormData.permissions.length === 0) {
-                                                            const defaults = ROLE_DEFAULTS[editFormData.role] ?? [];
-                                                            const next = defaults.includes(perm)
-                                                                ? defaults.filter(p => p !== perm)
-                                                                : [...defaults, perm];
-                                                            setEditFormData(prev => ({ ...prev, permissions: next }));
-                                                        } else {
-                                                            togglePermission(perm, true);
-                                                        }
-                                                    }}
-                                                />
-                                            </div>
-                                        ))}
-                                    </div>
                                 </div>
 
-                                <Button type="submit" className="w-full h-11 bg-indigo-600 hover:bg-indigo-700" disabled={isUpdating}>
+                                {/* Per-user permission overrides */}
+                                <PermissionEditor
+                                    role={editFormData.role}
+                                    permissions={editFormData.permissions}
+                                    roleMap={roleMap}
+                                    onChange={(next) => setEditFormData(prev => ({ ...prev, permissions: next }))}
+                                />
+                                </div>
+
+                                <div className="mt-6 flex justify-end gap-2 border-t pt-4">
+                                <Button type="button" variant="outline" className="h-10" onClick={() => setIsEditDialogOpen(false)}>Cancel</Button>
+                                <Button type="submit" className="h-10 px-6 bg-indigo-600 hover:bg-indigo-700" disabled={isUpdating}>
                                     {isUpdating ? (
                                         <>
                                             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -521,42 +570,51 @@ export default function UsersPage() {
                                         </>
                                     ) : "Save Changes"}
                                 </Button>
+                                </div>
                             </form>
                         </DialogContent>
                     </Dialog>
                 </div>
 
                 <Card className="shadow-sm border-slate-200">
-                    <div className="bg-slate-50/50 border-b border-slate-100 py-3 px-6">
+                    <div className="bg-slate-50/50 border-b border-slate-100 py-3 px-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <p className="text-base font-semibold text-slate-800">System Users</p>
+                        <TableSearch table={table} placeholder="Search name or username" className="sm:max-w-xs" />
                     </div>
-                    <CardContent className="p-0 overflow-x-auto">
+                    <CardContent className="p-0">
+                        {/* Same scrolling as the Accounting tables: both scrollbars, column headings stay in view */}
+                        <div className="acct-scroll">
                         <Table className="min-w-[600px]">
-                            <TableHeader className="bg-slate-50/30">
+                            <TableHeader className="bg-slate-50">
                                 <TableRow>
-                                    <TableHead className="px-6">Name</TableHead>
-                                    <TableHead>Username</TableHead>
-                                    <TableHead>Role</TableHead>
-                                    <TableHead>Joined Date</TableHead>
+                                    <TableHead className="px-6"><SortHeader table={table} field="name" label="Name" /></TableHead>
+                                    <TableHead><SortHeader table={table} field="username" label="Username" /></TableHead>
+                                    <TableHead><SortHeader table={table} field="role" label="Role" /></TableHead>
+                                    <TableHead><SortHeader table={table} field="createdAt" label="Joined Date" /></TableHead>
                                     <TableHead className="text-right px-6">Actions</TableHead>
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
                                 {loading ? (
-                                    <TableRow>
-                                        <TableCell colSpan={5} className="text-center py-16">
-                                            <Loader2 className="h-8 w-8 animate-spin mx-auto text-indigo-500 mb-2" />
-                                            <p className="text-slate-500 animate-pulse">Loading secure user list...</p>
-                                        </TableCell>
-                                    </TableRow>
+                                    Array.from({ length: 6 }).map((_, i) => (
+                                        <TableRow key={i}>
+                                            <TableCell colSpan={5} className="px-6 py-3"><Skeleton className="h-8 w-full" /></TableCell>
+                                        </TableRow>
+                                    ))
                                 ) : users.length === 0 ? (
                                     <TableRow>
                                         <TableCell colSpan={5} className="text-center py-16 text-slate-500">
                                             <div className="bg-slate-50 rounded-full h-12 w-12 flex items-center justify-center mx-auto mb-3 text-slate-400">
                                                 <UserIcon className="h-6 w-6" />
                                             </div>
-                                            <p className="font-medium text-slate-600">No users found</p>
-                                            <p className="text-sm">Click "Add User" to create your first team member.</p>
+                                            {table.debouncedSearch ? (
+                                                <p className="font-medium text-slate-600">No users match &quot;{table.debouncedSearch}&quot;</p>
+                                            ) : (
+                                                <>
+                                                    <p className="font-medium text-slate-600">No users found</p>
+                                                    <p className="text-sm">Click &quot;Add User&quot; to create your first team member.</p>
+                                                </>
+                                            )}
                                         </TableCell>
                                     </TableRow>
                                 ) : (
@@ -617,8 +675,10 @@ export default function UsersPage() {
                                 )}
                             </TableBody>
                         </Table>
+                        </div>
                     </CardContent>
                 </Card>
+                <TablePagination table={table} info={pageInfo} loading={loading} noun="user" />
             </div>
         </RoleGate>
     );

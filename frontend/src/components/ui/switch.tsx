@@ -17,7 +17,12 @@ const Switch = React.forwardRef<HTMLInputElement, SwitchProps>(
           checked ? "bg-indigo-600" : "bg-slate-200",
           className
         )}
-        onClick={() => onCheckedChange?.(!checked)}
+        onClick={(e) => {
+          // Stop a surrounding <label> from re-sending this click to the hidden checkbox,
+          // which would toggle a second time and undo the change.
+          e.preventDefault()
+          if (!props.disabled) onCheckedChange?.(!checked)
+        }}
       >
         <input
           type="checkbox"

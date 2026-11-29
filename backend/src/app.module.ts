@@ -27,11 +27,13 @@ import { TenantBrandingModule } from './tenant-branding/tenant-branding.module';
 import { PermissionsModule } from './permissions/permissions.module';
 import { ExportModule } from './export/export.module';
 import { WebAuthnModule } from './webauthn/webauthn.module';
+import { AccountingModule } from './accounting/accounting.module';
 
 
 @Module({
   imports: [
-    ThrottlerModule.forRoot([{ ttl: 60000, limit: 20 }]),
+    // General limit per page action per user IP. Login, 2FA, backup, posting etc. keep their own stricter limits.
+    ThrottlerModule.forRoot([{ ttl: 60000, limit: 120 }]),
     PrismaModule,
     AuthModule,
     InventoryModule,
@@ -50,6 +52,7 @@ import { WebAuthnModule } from './webauthn/webauthn.module';
     PermissionsModule,
     ExportModule,
     WebAuthnModule,
+    AccountingModule,
 
     ScheduleModule.forRoot(),
     MailerModule.forRoot({

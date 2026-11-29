@@ -104,7 +104,7 @@ export default function Dashboard() {
     }
 
     const requestDefinitions = [
-      { key: "products", enabled: hasRoleAccess(role, ["ADMIN", "WAREHOUSE_MANAGER", "ACCOUNTANT"]), request: () => fetchJsonWithTimeout<{ data?: ProductWithBatches[] }>(`${API_BASE}/inventory/products`, { headers }, isRetry ? 45000 : REQUEST_TIMEOUT_MS) },
+      { key: "products", enabled: hasRoleAccess(role, ["ADMIN", "WAREHOUSE_MANAGER"]), request: () => fetchJsonWithTimeout<{ data?: ProductWithBatches[] }>(`${API_BASE}/inventory/products`, { headers }, isRetry ? 45000 : REQUEST_TIMEOUT_MS) },
       { key: "customers", enabled: hasRoleAccess(role, ["ADMIN", "BILLING_OPERATOR", "ACCOUNTANT", "SALES_REP"]), request: () => fetchJsonWithTimeout<{ data?: unknown[] }>(`${API_BASE}/parties/customers`, { headers }, isRetry ? 45000 : REQUEST_TIMEOUT_MS) },
       { key: "expiring", enabled: hasRoleAccess(role, ["ADMIN", "WAREHOUSE_MANAGER"]), request: () => fetchJsonWithTimeout<unknown[]>(`${API_BASE}/inventory/alerts/expiring`, { headers }, isRetry ? 45000 : REQUEST_TIMEOUT_MS) },
       { key: "lowStock", enabled: hasRoleAccess(role, ["ADMIN", "WAREHOUSE_MANAGER"]), request: () => fetchJsonWithTimeout<unknown[]>(`${API_BASE}/inventory/alerts/low-stock`, { headers }, isRetry ? 45000 : REQUEST_TIMEOUT_MS) },
@@ -205,7 +205,7 @@ export default function Dashboard() {
       description: "Items in inventory",
       icon: Package,
       color: "text-blue-600",
-      roles: ["ADMIN", "WAREHOUSE_MANAGER", "ACCOUNTANT"],
+      roles: ["ADMIN", "WAREHOUSE_MANAGER"],
     },
     {
       title: "Total Customers",

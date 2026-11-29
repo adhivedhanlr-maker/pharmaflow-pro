@@ -75,7 +75,7 @@ export class ExportService {
     }
 
     async exportInvoices(tenantId: string, from?: string, to?: string): Promise<Buffer> {
-        const where: any = { tenantId };
+        const where: any = { tenantId, cancelledAt: null };
         if (from || to) {
             where.createdAt = {};
             if (from) where.createdAt.gte = new Date(from);
@@ -133,7 +133,7 @@ export class ExportService {
     }
 
     async exportPurchases(tenantId: string, from?: string, to?: string): Promise<Buffer> {
-        const where: any = { tenantId };
+        const where: any = { tenantId, cancelledAt: null };
         if (from || to) {
             where.createdAt = {};
             if (from) where.createdAt.gte = new Date(from);
@@ -192,8 +192,8 @@ export class ExportService {
             this.prisma.customer.findMany({ where: { tenantId }, orderBy: { name: 'asc' } }),
             this.prisma.supplier.findMany({ where: { tenantId }, orderBy: { name: 'asc' } }),
             this.prisma.batch.findMany({ where: { tenantId, currentStock: { gt: 0 } }, include: { product: true, supplier: true }, orderBy: [{ product: { name: 'asc' } }] }),
-            this.prisma.sale.findMany({ where: { tenantId }, include: { customer: true }, orderBy: { createdAt: 'desc' } }),
-            this.prisma.purchase.findMany({ where: { tenantId }, include: { supplier: true }, orderBy: { createdAt: 'desc' } }),
+            this.prisma.sale.findMany({ where: { tenantId, cancelledAt: null }, include: { customer: true }, orderBy: { createdAt: 'desc' } }),
+            this.prisma.purchase.findMany({ where: { tenantId, cancelledAt: null }, include: { supplier: true }, orderBy: { createdAt: 'desc' } }),
         ]);
 
         return this.makeWorkbook([

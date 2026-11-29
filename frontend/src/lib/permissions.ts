@@ -1,3 +1,12 @@
+/** One permission per Accounting page, in sidebar order (same list as the backend's ACCOUNTING_PERMISSIONS) */
+export const ACCOUNTING_PERMISSION_KEYS: string[] = [
+    'acc_dashboard', 'acc_chart_of_accounts', 'acc_ledgers',
+    'acc_voucher_entry', 'acc_vouchers', 'acc_receipts_payments', 'acc_cheques',
+    'acc_day_book', 'acc_cash_book', 'acc_bank_book', 'acc_general_ledger', 'acc_customer_ledger', 'acc_supplier_ledger', 'acc_cash_bank_summary',
+    'acc_trial_balance', 'acc_profit_loss', 'acc_balance_sheet', 'acc_cash_flow', 'acc_closing_stock',
+    'acc_outstanding', 'acc_bank_reconciliation', 'acc_gst', 'acc_fixed_assets', 'acc_year_end', 'acc_audit_trail', 'acc_settings',
+];
+
 export const PERMISSIONS = {
     BILLING: 'billing',
     PURCHASES: 'purchases',
@@ -24,11 +33,12 @@ export const ALL_PERMISSIONS = Object.values(PERMISSIONS) as Permission[];
 
 /** Hardcoded role defaults — used as fallback if backend returns no custom config */
 export const ROLE_DEFAULTS: Record<string, Permission[]> = {
-    ADMIN: [...ALL_PERMISSIONS],
-    DEVELOPER: [...ALL_PERMISSIONS],
-    BILLING_OPERATOR: ['billing', 'parties', 'sales_history', 'returns'],
+    ADMIN: [...ALL_PERMISSIONS, ...ACCOUNTING_PERMISSION_KEYS] as Permission[],
+    DEVELOPER: [...ALL_PERMISSIONS, ...ACCOUNTING_PERMISSION_KEYS] as Permission[],
+    // Accounting: money collection and customer follow-up (keep in step with the backend's ROLE_DEFAULTS)
+    BILLING_OPERATOR: ['billing', 'parties', 'sales_history', 'returns', 'acc_receipts_payments', 'acc_cheques', 'acc_customer_ledger', 'acc_outstanding'] as Permission[],
     WAREHOUSE_MANAGER: ['purchases', 'stock', 'returns'],
-    ACCOUNTANT: ['reports', 'sales_history', 'parties'],
+    ACCOUNTANT: ['reports', 'sales_history', 'parties', ...ACCOUNTING_PERMISSION_KEYS] as Permission[],
     SALES_REP: [],
 };
 

@@ -204,7 +204,10 @@ export default function ReturnsPage() {
     );
 
     const totalReturnAmount = useMemo(
-        () => itemsToReturn.reduce((sum, item) => sum + item.returnQuantity * (item.unitPrice || item.purchasePrice || 0), 0),
+        () => itemsToReturn.reduce((sum, item) => {
+            const rate = (item.unitPrice || item.purchasePrice || 0) * (1 - (item.discountPct ?? 0) / 100);
+            return sum + item.returnQuantity * rate * (1 + (item.gstRate ?? 0) / 100);
+        }, 0),
         [itemsToReturn]
     );
 

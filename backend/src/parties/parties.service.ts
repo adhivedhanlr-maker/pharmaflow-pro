@@ -1,9 +1,10 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { AccountingSetupService } from '../accounting/setup/accounting-setup.service';
 
 @Injectable()
 export class PartiesService {
-    constructor(private prisma: PrismaService) { }
+    constructor(private prisma: PrismaService, private accounting: AccountingSetupService) { }
 
     private normalizeCoordinate(value: unknown) {
         if (value === undefined || value === null || value === '') {
@@ -61,7 +62,7 @@ export class PartiesService {
     async createCustomer(data: any, tenantId?: string) {
         try {
             const { name, gstin, phone, landPhone, address, latitude, longitude, creditLimit } = data;
-            return await this.prisma.customer.create({
+            const customer = await this.prisma.customer.create({
                 data: {
                     name,
                     gstin,
@@ -74,6 +75,8 @@ export class PartiesService {
                     tenantId
                 }
             });
+            await this.accounting.upsertPartyLedger(tenantId, { type: 'CUSTOMER', id: customer.id, name: customer.name, gstin: customer.gstin });
+            return customer;
         } catch (error) {
             console.error('Error creating customer:', error);
             throw new BadRequestException(`Failed to create customer: ${error.message}`);
@@ -83,7 +86,7 @@ export class PartiesService {
     async updateCustomer(id: string, data: any, tenantId?: string) {
         const customer = await this.findCustomerById(id, tenantId);
         const { name, gstin, phone, landPhone, address, creditLimit, latitude, longitude } = data;
-        return this.prisma.customer.update({
+        const updated = await this.prisma.customer.update({
             where: { id: customer.id },
             data: {
                 ...(name !== undefined && { name }),
@@ -96,6 +99,8 @@ export class PartiesService {
                 longitude: longitude !== undefined ? this.normalizeCoordinate(longitude) : undefined,
             },
         });
+        await this.accounting.upsertPartyLedger(tenantId, { type: 'CUSTOMER', id: updated.id, name: updated.name, gstin: updated.gstin });
+        return updated;
     }
 
     // Supplier Methods
@@ -146,7 +151,7 @@ export class PartiesService {
         try {
             const { name, gstin, phone, landPhone, address } = data;
 
-            return await this.prisma.supplier.create({
+            const supplier = await this.prisma.supplier.create({
                 data: {
                     name,
                     gstin,
@@ -156,6 +161,8 @@ export class PartiesService {
                     tenantId
                 }
             });
+            await this.accounting.upsertPartyLedger(tenantId, { type: 'SUPPLIER', id: supplier.id, name: supplier.name, gstin: supplier.gstin });
+            return supplier;
         } catch (error) {
             console.error('Error creating supplier:', error);
             throw new BadRequestException(`Failed to create supplier: ${error.message}`);
@@ -165,7 +172,7 @@ export class PartiesService {
     async updateSupplier(id: string, data: any, tenantId?: string) {
         const supplier = await this.findSupplierById(id, tenantId);
         const { name, gstin, phone, landPhone, address } = data;
-        return this.prisma.supplier.update({
+        const updated = await this.prisma.supplier.update({
             where: { id: supplier.id },
             data: {
                 ...(name !== undefined && { name }),
@@ -175,6 +182,8 @@ export class PartiesService {
                 ...(address !== undefined && { address }),
             },
         });
+        await this.accounting.upsertPartyLedger(tenantId, { type: 'SUPPLIER', id: updated.id, name: updated.name, gstin: updated.gstin });
+        return updated;
     }
 
     async deleteCustomer(id: string, tenantId?: string) {
@@ -201,6 +210,15 @@ export class PartiesService {
         const ordersCount = await this.prisma.order.count({ where: { customerId: customer.id, ...(tenantId ? { tenantId } : {}) } });
         if (ordersCount > 0) {
             throw new BadRequestException('Cannot delete customer with existing orders.');
+        }
+
+        // 5. Check accounting opening balance
+        const customerLedger = await this.prisma.ledger.findFirst({ where: { customerId: customer.id, ...(tenantId ? { tenantId } : {}) } });
+        if (customerLedger && !customerLedger.openingBalance.isZero()) {
+            throw new BadRequestException('Cannot delete customer with an opening balance in Accounting. Set the ledger opening balance to ₹0 first.');
+        }
+        if (customerLedger && await this.prisma.voucherLine.count({ where: { ledgerId: customerLedger.id, tenantId: customerLedger.tenantId } }) > 0) {
+            throw new BadRequestException('Cannot delete customer with accounting entries. Deactivate their ledger in Accounting instead.');
         }
 
         return this.prisma.customer.delete({ where: { id: customer.id } });
@@ -234,6 +252,15 @@ export class PartiesService {
         const purchasesCount = await this.prisma.purchase.count({ where: { supplierId: supplier.id, ...(tenantId ? { tenantId } : {}) } });
         if (purchasesCount > 0) {
             throw new BadRequestException('Cannot delete supplier with existing purchase transactions.');
+        }
+
+        // 3. Check accounting opening balance
+        const supplierLedger = await this.prisma.ledger.findFirst({ where: { supplierId: supplier.id, ...(tenantId ? { tenantId } : {}) } });
+        if (supplierLedger && !supplierLedger.openingBalance.isZero()) {
+            throw new BadRequestException('Cannot delete supplier with an opening balance in Accounting. Set the ledger opening balance to ₹0 first.');
+        }
+        if (supplierLedger && await this.prisma.voucherLine.count({ where: { ledgerId: supplierLedger.id, tenantId: supplierLedger.tenantId } }) > 0) {
+            throw new BadRequestException('Cannot delete supplier with accounting entries. Deactivate their ledger in Accounting instead.');
         }
 
         return this.prisma.supplier.delete({ where: { id: supplier.id } });
