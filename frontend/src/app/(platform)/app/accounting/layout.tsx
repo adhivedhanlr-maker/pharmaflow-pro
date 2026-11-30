@@ -1,6 +1,9 @@
 "use client";
 
+import { useEffect } from "react";
 import { usePathname } from "next/navigation";
+import { useAuth } from "@/context/auth-context";
+import { loadPrintCompany } from "@/lib/report-export";
 import { ShieldAlert } from "lucide-react";
 import { ACCOUNTING_PERMISSION_KEYS, accountingPageFor, accountingPermissionFor } from "@/components/accounting/accounting-menu";
 import { useMyPermissions } from "@/hooks/use-my-permissions";
@@ -14,6 +17,12 @@ export default function AccountingLayout({ children }: { children: React.ReactNo
     const pathname = usePathname();
     const page = accountingPageFor(pathname);
     const { loading, can, canAny } = useMyPermissions();
+    const { token } = useAuth();
+
+    // Company name, address, GSTIN… for the header of every printed accounting report
+    useEffect(() => {
+        void loadPrintCompany(token);
+    }, [token]);
 
     if (loading) {
         return (
