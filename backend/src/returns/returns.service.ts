@@ -1,11 +1,12 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { InvoicePostingService } from '../accounting/posting/invoice-posting.service';
 
 @Injectable()
 export class ReturnsService {
-    constructor(private prisma: PrismaService) { }
+    constructor(private prisma: PrismaService, private posting: InvoicePostingService) { }
 
-    async createSalesReturn(data: any, tenantId: string) {
+    async createSalesReturn(data: any, tenantId: string, userId?: string) {
         const { saleId, items, returnType } = data;
         const isDamagedOrExpired = returnType === 'DAMAGED' || returnType === 'EXPIRED';
 
@@ -16,6 +17,7 @@ export class ReturnsService {
                 include: { items: true, customer: true },
             });
             if (!sale) throw new NotFoundException('Sale not found');
+            if (sale.cancelledAt) throw new BadRequestException(`Invoice ${sale.invoiceNumber} has been cancelled — items cannot be returned against it.`);
 
             let refundAmount = 0;
 
@@ -50,8 +52,8 @@ export class ReturnsService {
                 refundAmount += (itemRefund + itemGstRefund);
             }
 
-            // 3. Update Customer Balance (Credit Note)
-            if (sale.customerId) {
+            // 3. Update Customer Balance (Credit Note) — only credit sales added to the balance
+            if (sale.customerId && sale.paymentMethod === 'CREDIT') {
                 await tx.customer.update({
                     where: { id: sale.customerId },
                     data: { currentBalance: { decrement: refundAmount } },
@@ -59,7 +61,7 @@ export class ReturnsService {
             }
 
             // 4. Create Return Record
-            return tx.saleReturn.create({
+            const created = await tx.saleReturn.create({
                 data: {
                     saleId,
                     tenantId,
@@ -78,10 +80,15 @@ export class ReturnsService {
                     sale: { include: { customer: true } },
                 },
             });
-        });
+
+            // 5. Accounting: post the credit note (skipped until the books start date is set)
+            await this.posting.postSaleReturn(tx, tenantId, created.id, userId);
+
+            return created;
+        }, { timeout: 20000 });
     }
 
-    async createPurchaseReturn(data: any, tenantId: string) {
+    async createPurchaseReturn(data: any, tenantId: string, userId?: string) {
         const { purchaseId, items } = data;
 
         return this.prisma.$transaction(async (tx) => {
@@ -91,6 +98,7 @@ export class ReturnsService {
                 include: { items: true, supplier: true },
             });
             if (!purchase) throw new NotFoundException('Purchase not found');
+            if (purchase.cancelledAt) throw new BadRequestException(`Purchase bill ${purchase.billNumber} has been cancelled — items cannot be returned against it.`);
 
             let debitAmount = 0;
 
@@ -122,7 +130,8 @@ export class ReturnsService {
                     data: { currentStock: { decrement: item.quantity } },
                 });
 
-                debitAmount += item.quantity * purchaseItem.purchasePrice * (1 + (purchaseItem.gstRate / 100));
+                const taxableRate = purchaseItem.purchasePrice * (1 - (purchaseItem.discountPct || 0) / 100);
+                debitAmount += item.quantity * taxableRate * (1 + (purchaseItem.gstRate / 100));
             }
 
             // 3. Update Supplier Balance (Debit Note)
@@ -132,7 +141,7 @@ export class ReturnsService {
             });
 
             // 4. Create Purchase Return Record
-            return tx.purchaseReturn.create({
+            const created = await tx.purchaseReturn.create({
                 data: {
                     purchaseId,
                     tenantId,
@@ -151,12 +160,17 @@ export class ReturnsService {
                     purchase: { include: { supplier: true } },
                 },
             });
-        });
+
+            // 5. Accounting: post the debit note (skipped until the books start date is set)
+            await this.posting.postPurchaseReturn(tx, tenantId, created.id, userId);
+
+            return created;
+        }, { timeout: 20000 });
     }
 
     async getSaleForReturn(invoiceNumber: string, tenantId: string) {
         const sale = await this.prisma.sale.findFirst({
-            where: { invoiceNumber, tenantId },
+            where: { invoiceNumber, tenantId, cancelledAt: null },
             include: {
                 customer: true,
                 items: {
@@ -192,7 +206,7 @@ export class ReturnsService {
 
     async getPurchaseForReturn(billNumber: string, tenantId: string) {
         const purchase = await this.prisma.purchase.findFirst({
-            where: { billNumber, tenantId },
+            where: { billNumber, tenantId, cancelledAt: null },
             include: {
                 supplier: true,
                 items: {

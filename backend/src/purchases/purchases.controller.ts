@@ -17,7 +17,7 @@ export class PurchasesController {
     @Post()
     @Roles(Role.ADMIN, Role.WAREHOUSE_MANAGER)
     async createPurchase(@Body() data: any, @Request() req: any) {
-        const result = await this.purchasesService.createPurchase(data, req.user.tenantId);
+        const result = await this.purchasesService.createPurchase(data, req.user.tenantId, req.user.userId);
         await this.auditLogService.log({
             userId: req.user.userId,
             tenantId: req.user.tenantId,
@@ -44,7 +44,7 @@ export class PurchasesController {
     @Put(':id')
     @Roles(Role.ADMIN, Role.WAREHOUSE_MANAGER)
     async updatePurchase(@Param('id') id: string, @Body() data: any, @Request() req: any) {
-        const result = await this.purchasesService.updatePurchase(id, data, req.user.tenantId);
+        const result = await this.purchasesService.updatePurchase(id, data, req.user.tenantId, req.user.userId);
         await this.auditLogService.log({
             userId: req.user.userId,
             tenantId: req.user.tenantId,
@@ -60,15 +60,15 @@ export class PurchasesController {
 
     @Delete(':id')
     @Roles(Role.ADMIN)
-    async deletePurchase(@Param('id') id: string, @Request() req: any) {
-        const result = await this.purchasesService.deletePurchase(id, req.user.tenantId);
+    async deletePurchase(@Param('id') id: string, @Request() req: any, @Query('reason') reason?: string) {
+        const result = await this.purchasesService.deletePurchase(id, req.user.tenantId, req.user.userId, reason);
         await this.auditLogService.log({
             userId: req.user.userId,
             tenantId: req.user.tenantId,
             action: AuditAction.DELETE_PURCHASE,
             entity: 'Purchase',
             entityId: id,
-            details: { purchaseId: id, billNumber: result.billNumber },
+            details: { purchaseId: id, billNumber: result.billNumber, cancelled: true, reason: result.cancelReason },
             ipAddress: req.ip,
             userAgent: req.headers['user-agent'],
         });

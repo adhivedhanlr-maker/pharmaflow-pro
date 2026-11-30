@@ -96,15 +96,15 @@ export class SalesController {
 
     @Delete(':id')
     @Roles(Role.ADMIN, Role.ACCOUNTANT)
-    async deleteSale(@Param('id') id: string, @Request() req: any) {
-        const result = await this.salesService.deleteSale(id, req.user?.tenantId);
+    async deleteSale(@Param('id') id: string, @Request() req: any, @Query('reason') reason?: string) {
+        const result = await this.salesService.deleteSale(id, req.user?.tenantId, req.user?.userId, reason);
         await this.auditLogService.log({
             userId: req.user.userId,
             tenantId: req.user.tenantId,
             action: AuditAction.DELETE_SALE,
             entity: 'Sale',
             entityId: id,
-            details: { invoiceNumber: result.invoiceNumber },
+            details: { invoiceNumber: result.invoiceNumber, cancelled: true, reason: result.cancelReason },
             ipAddress: req.ip,
             userAgent: req.headers['user-agent'],
         });

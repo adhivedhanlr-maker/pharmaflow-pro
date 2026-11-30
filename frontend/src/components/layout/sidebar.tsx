@@ -24,7 +24,11 @@ import {
   Calendar,
   Building2,
   ClipboardList,
+  Landmark,
+  ChevronDown,
 } from "lucide-react";
+import { ACCOUNTING_MENU, ACCOUNTING_PERMISSION_KEYS } from "@/components/accounting/accounting-menu";
+import { useMyPermissions } from "@/hooks/use-my-permissions";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/auth-context";
 import { useShortcut } from "@/context/shortcut-context";
@@ -40,6 +44,8 @@ const menuItems = [
   { icon: FileSpreadsheet, label: "Stock Ledger", href: "/app/stock-ledger", roles: ["ADMIN", "WAREHOUSE_MANAGER", "ACCOUNTANT"] },
   { icon: Users, label: "Parties", href: "/app/parties", roles: ["ADMIN", "BILLING_OPERATOR", "ACCOUNTANT", "SALES_REP"], hint: "C" },
   { icon: BarChart3, label: "Reports", href: "/app/reports", roles: ["ADMIN", "ACCOUNTANT"], hint: "E" },
+  // Shown by the Accounting page permissions (Settings → Role Permissions), not by role
+  { icon: Landmark, label: "Accounting", href: "/app/accounting", roles: [] as string[], matchPrefix: true },
   { icon: ShoppingCart, label: "Orders", href: "/app/orders", roles: ["ADMIN", "BILLING_OPERATOR"], hint: "O" },
   { icon: Package, label: "Deliveries", href: "/app/deliveries", roles: ["ADMIN", "BILLING_OPERATOR", "SALES_REP"], hint: "L" },
   { icon: Receipt, label: "Sales History", href: "/app/sales", roles: ["ADMIN", "BILLING_OPERATOR", "ACCOUNTANT"], hint: "H" },
@@ -75,9 +81,15 @@ interface SidebarProps {
 export function Sidebar({ className, onNavigate, branding }: SidebarProps) {
   const pathname = usePathname();
   const { user } = useAuth();
+  const myPermissions = useMyPermissions();
+  // Accounting pages this user may open, by sidebar group
+  const accountingMenu = ACCOUNTING_MENU
+    .map((group) => ({ ...group, items: group.items.filter((sub) => myPermissions.can(sub.permission)) }))
+    .filter((group) => group.items.length > 0);
   const { showHints } = useShortcut();
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [hostname, setHostname] = useState<string | null>(null);
+  const [accountingOpen, setAccountingOpen] = useState(() => pathname?.startsWith("/app/accounting") ?? false);
 
   useEffect(() => {
     setHostname(window.location.hostname);
@@ -85,7 +97,7 @@ export function Sidebar({ className, onNavigate, branding }: SidebarProps) {
 
   const filteredMenuItems = menuItems.filter(item =>
     user &&
-    hasRoleAccess(user.role, item.roles) &&
+    (item.href === "/app/accounting" ? myPermissions.canAny(ACCOUNTING_PERMISSION_KEYS) : hasRoleAccess(user.role, item.roles)) &&
     (item.href !== "/app/admin/tenants" || (hostname !== null && PLATFORM_HOSTS.has(hostname)))
   );
 
@@ -133,11 +145,58 @@ export function Sidebar({ className, onNavigate, branding }: SidebarProps) {
       </div>
       <nav className="flex-1 px-4 space-y-1 py-4 overflow-y-auto">
         {filteredMenuItems.map((item) => {
-          const isActive = pathname === item.href;
+          const isActive = pathname === item.href || ("matchPrefix" in item && item.matchPrefix && pathname.startsWith(`${item.href}/`));
+          if (item.href === "/app/accounting" && !isCollapsed) {
+            return (
+              <div key={item.href}>
+                <button
+                  type="button"
+                  onClick={() => setAccountingOpen((o) => !o)}
+                  aria-expanded={accountingOpen}
+                  className={cn(
+                    "flex w-full items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-all duration-200",
+                    isActive ? "bg-primary/10 text-primary shadow-sm" : "text-muted-foreground hover:bg-muted",
+                  )}
+                >
+                  <item.icon className={cn("h-4 w-4 shrink-0", isActive && "text-primary")} />
+                  <span className="flex-1 text-left">{item.label}</span>
+                  <ChevronDown className={cn("h-4 w-4 transition-transform", accountingOpen && "rotate-180")} />
+                </button>
+                {accountingOpen && (
+                  <div className="ml-4 mt-1 space-y-2 border-l pl-2">
+                    {accountingMenu.map((group) => (
+                      <div key={group.section}>
+                        <div className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/70">{group.section}</div>
+                        {group.items.map((sub) => {
+                          const subActive = pathname === sub.href;
+                          return (
+                            <Link
+                              key={sub.href}
+                              href={sub.href}
+                              onClick={onNavigate}
+                              className={cn(
+                                "flex items-center gap-2 rounded-md px-2 py-1 text-[13px] transition-colors",
+                                subActive ? "bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                              )}
+                            >
+                              <sub.icon className="h-3.5 w-3.5 shrink-0" />
+                              {sub.label}
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          }
+          // Collapsed sidebar: the Accounting icon opens the first Accounting page this user may use
+          const href = item.href === "/app/accounting" ? (accountingMenu[0]?.items[0]?.href ?? item.href) : item.href;
           return (
             <Link
               key={item.href}
-              href={item.href}
+              href={href}
               onClick={onNavigate}
               className={cn(
                 "flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-all duration-200 relative group",

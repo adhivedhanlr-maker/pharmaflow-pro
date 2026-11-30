@@ -3,9 +3,10 @@ import { SalesService } from './sales.service';
 import { SalesController } from './sales.controller';
 import { SalesGateway } from './sales.gateway';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { AccountingModule } from '../accounting/accounting.module';
 
 @Module({
-    imports: [NotificationsModule],
+    imports: [NotificationsModule, AccountingModule],
     providers: [SalesService, SalesGateway],
     controllers: [SalesController],
     exports: [SalesService, SalesGateway],

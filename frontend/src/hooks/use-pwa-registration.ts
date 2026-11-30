@@ -13,7 +13,9 @@ export function usePWARegistration() {
                 const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
                 localStorage.setItem("pwa-sw-registered-at", new Date().toISOString());
                 localStorage.setItem("pwa-sw-scope", registration.scope);
-                await registration.update();
+                if (registration.active) {
+                    await registration.update().catch(() => {});
+                }
 
                 const activateUpdate = (worker: ServiceWorker | null) => {
                     if (worker && worker.state === "installed" && navigator.serviceWorker.controller) {

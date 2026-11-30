@@ -13,13 +13,13 @@ export class ReturnsController {
     @Post('sales')
     @Roles(Role.ADMIN, Role.BILLING_OPERATOR)
     createSalesReturn(@Body() data: any, @Request() req: any) {
-        return this.returnsService.createSalesReturn(data, req.user.tenantId);
+        return this.returnsService.createSalesReturn(data, req.user.tenantId, req.user.userId);
     }
 
     @Post('purchase')
     @Roles(Role.ADMIN, Role.WAREHOUSE_MANAGER)
     createPurchaseReturn(@Body() data: any, @Request() req: any) {
-        return this.returnsService.createPurchaseReturn(data, req.user.tenantId);
+        return this.returnsService.createPurchaseReturn(data, req.user.tenantId, req.user.userId);
     }
 
     @Get('sales/:invoiceNumber')

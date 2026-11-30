@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 
@@ -9,7 +10,11 @@ async function bootstrap() {
     throw new Error('JWT_SECRET environment variable is not set. Refusing to start.');
   }
 
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // In production the app sits behind the hosting proxy: use the visitor's real IP (from the proxy)
+  // so rate limits and audit logs are per user, not one shared limit for everyone.
+  if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
 
   // Increase body limit for Base64 images
   app.use(json({ limit: '10mb' }));

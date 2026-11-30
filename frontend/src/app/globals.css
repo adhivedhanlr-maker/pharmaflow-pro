@@ -167,3 +167,33 @@ input[type="number"] {
     z-index: 9999;
   }
 }
+
+/* Accounting tables: scroll both ways inside the box (height follows the screen),
+   with the column headings and the totals row kept in view while scrolling. */
+.acct-scroll {
+  overflow: auto;
+  max-height: max(320px, calc(100dvh - 300px));
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.acct-scroll [data-slot="table-container"] {
+  overflow: visible;
+}
+.acct-scroll thead,
+.acct-scroll tfoot {
+  position: sticky;
+  z-index: 2;
+}
+.acct-scroll thead {
+  top: 0;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+.acct-scroll tfoot {
+  bottom: 0;
+  box-shadow: inset 0 1px 0 var(--border);
+}
+/* A solid background so rows do not show through (tables that set their own colour keep it) */
+.acct-scroll thead:not([class*="bg-"]),
+.acct-scroll tfoot:not([class*="bg-"]) {
+  background-color: var(--card);
+}

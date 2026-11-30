@@ -2,6 +2,7 @@ import { Injectable, BadRequestException, NotFoundException } from '@nestjs/comm
 import { PrismaService } from '../prisma/prisma.service';
 import { SalesGateway } from './sales.gateway';
 import { NotificationsService } from '../notifications/notifications.service';
+import { InvoicePostingService } from '../accounting/posting/invoice-posting.service';
 
 type AnalyticsRange = 'day' | 'week' | 'month' | 'year' | 'custom';
 type AnalyticsBucket = 'hour' | 'day' | 'month';
@@ -36,7 +37,8 @@ export class SalesService {
     constructor(
         private prisma: PrismaService,
         private salesGateway: SalesGateway,
-        private notificationsService: NotificationsService
+        private notificationsService: NotificationsService,
+        private posting: InvoicePostingService,
     ) { }
 
     async createInvoice(data: any, userId?: string, tenantId?: string) {
@@ -164,10 +166,13 @@ export class SalesService {
                 },
             });
 
+            // 7. Accounting: post the sales voucher (skipped until the books start date is set)
+            await this.posting.postSale(tx, tenantId, sale.id, finalUserId);
+
             return sale;
         });
 
-        // 7. Post-Transaction: Notifications
+        // 8. Post-Transaction: Notifications
         // Notify real-time clients
         this.salesGateway.notifyNewOrder(result);
 
@@ -206,7 +211,7 @@ export class SalesService {
         if (!user?.tenantId) {
             return [];
         }
-        const where: any = { tenantId: user.tenantId };
+        const where: any = { tenantId: user.tenantId, cancelledAt: null };
         if (user?.role === 'SALES_REP' && user?.userId) {
             where.repId = user.userId;
         }
@@ -236,6 +241,7 @@ export class SalesService {
         return this.prisma.sale.findMany({
             where: {
                 paymentMethod: 'CREDIT',
+                cancelledAt: null,
                 ...(tenantId ? { tenantId } : {})
             },
             include: {
@@ -258,6 +264,7 @@ export class SalesService {
     ) {
         const sale = await this.prisma.sale.findFirst({ where: { id: invoiceId, ...(tenantId ? { tenantId } : {}) } });
         if (!sale) throw new NotFoundException('Invoice not found');
+        if (sale.cancelledAt) throw new BadRequestException('This invoice has been cancelled');
 
         if (sale.deliveryStatus === 'DELIVERED') {
             throw new BadRequestException('Invoice already delivered');
@@ -312,6 +319,7 @@ export class SalesService {
         const sales = await this.prisma.sale.findMany({
             where: {
                 ...(tenantId ? { tenantId } : {}),
+                cancelledAt: null,
                 createdAt: {
                     gte: start,
                     lte: end,
@@ -469,31 +477,37 @@ export class SalesService {
         return `${year}-${month}-${day}-${hour}`;
     }
 
-    async deleteSale(id: string, tenantId?: string) {
+    /**
+     * "Deleting" an invoice cancels it: the invoice is kept (marked cancelled, number stays used, as GST requires),
+     * stock and the customer's balance are restored, and its accounting voucher is reversed.
+     * Cancelled invoices are hidden from lists and reports.
+     */
+    async deleteSale(id: string, tenantId?: string, userId?: string, reason?: string) {
         const sale = await this.prisma.sale.findFirst({
             where: { id, ...(tenantId ? { tenantId } : {}) },
-            include: {
-                items: true,
-                returns: { include: { items: true } },
-                deliveryProof: true,
-            },
+            include: { items: true, returns: { select: { id: true } } },
         });
         if (!sale) throw new NotFoundException('Invoice not found');
+        if (sale.cancelledAt) throw new BadRequestException(`Invoice ${sale.invoiceNumber} is already cancelled.`);
+
+        // Returned items were already restocked and credited when the return was made.
+        // Cancelling would restore stock and reduce the customer balance a second time.
+        if (sale.returns.length > 0) {
+            throw new BadRequestException(
+                `Invoice ${sale.invoiceNumber} has ${sale.returns.length} return(s) / credit note(s) against it and cannot be cancelled.`
+            );
+        }
+        const cancelReason = (reason ?? '').trim().slice(0, 300) || 'Invoice cancelled';
 
         return this.prisma.$transaction(async (tx) => {
-            // 1. Delete sale return items then sale returns
-            for (const ret of sale.returns) {
-                await tx.saleReturnItem.deleteMany({ where: { saleReturnId: ret.id } });
-                // Also restore stock for returned items (they were added back, so remove again)
-            }
-            await tx.saleReturn.deleteMany({ where: { saleId: sale.id } });
+            // 1. Mark cancelled (guarded so two people cancelling at once can't double-restore stock)
+            const marked = await tx.sale.updateMany({
+                where: { id: sale.id, cancelledAt: null },
+                data: { cancelledAt: new Date(), cancelReason },
+            });
+            if (marked.count !== 1) throw new BadRequestException(`Invoice ${sale.invoiceNumber} is already cancelled.`);
 
-            // 2. Delete delivery proof
-            if (sale.deliveryProof) {
-                await tx.deliveryProof.delete({ where: { saleId: sale.id } });
-            }
-
-            // 3. Restore stock for each sold item (billed qty + free qty)
+            // 2. Restore stock for each sold item (billed qty + free qty)
             for (const item of sale.items) {
                 if (item.batchId) {
                     await tx.batch.update({
@@ -503,40 +517,27 @@ export class SalesService {
                 }
             }
 
-            // 4. Reverse customer credit balance (only if it was a credit sale)
-            if (!sale.isCash) {
+            // 3. Reverse customer credit balance (only if it was a credit sale)
+            if (sale.paymentMethod === 'CREDIT') {
                 await tx.customer.update({
                     where: { id: sale.customerId },
                     data: { currentBalance: { decrement: sale.netAmount } },
                 });
             }
 
-            // 5. Delete sale items then sale
-            await tx.saleItem.deleteMany({ where: { saleId: sale.id } });
-            const deleted = await tx.sale.delete({ where: { id: sale.id } });
-
-            // 6. Roll back sequence counter if this was the last invoice in its FY
-            const seqMatch = sale.invoiceNumber.match(/^INV\/(\d{4})\/(\d+)$/);
-            if (seqMatch && tenantId) {
-                const fy = seqMatch[1];
-                const num = parseInt(seqMatch[2], 10);
-                const seq = await tx.invoiceSequence.findFirst({ where: { tenantId, financialYear: fy } });
-                if (seq && seq.lastNumber === num) {
-                    await tx.invoiceSequence.update({
-                        where: { tenantId_financialYear: { tenantId, financialYear: fy } },
-                        data: { lastNumber: { decrement: 1 } },
-                    });
-                }
+            // 4. Accounting: reverse the sales voucher (kept in the books with its reversal)
+            if (tenantId) {
+                await this.posting.reverseSale(tx, tenantId, sale.id, `Invoice ${sale.invoiceNumber} cancelled: ${cancelReason}`, userId);
             }
 
-            return deleted;
-        }).then(deleted => {
+            return tx.sale.findUniqueOrThrow({ where: { id: sale.id } });
+        }, { timeout: 20000 }).then(cancelled => {
             this.notificationsService.pushToTenantAdmins(tenantId, {
-                title: 'Invoice Deleted',
-                body: `Invoice ${sale.invoiceNumber} has been deleted.`,
+                title: 'Invoice Cancelled',
+                body: `Invoice ${sale.invoiceNumber} has been cancelled.`,
                 url: '/app/sales',
             }).catch(err => console.error('Push notification failed:', err));
-            return deleted;
+            return cancelled;
         });
     }
 
